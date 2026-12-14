@@ -29,7 +29,59 @@ function update(){
 $('startQuiz').textContent=state.quizVersion===2?'✦ Retake the quiz':'✦ Find my picks'
 $('quiznote').textContent='Your picks stay on this device.'
 }
+// Freeze the draw for this attempt so rerenders and Back preserve the answers.
+let draw,previous,examples,tagOrder
+const historyKey='watchcue-quiz-recent'
+function rotate(){
+ let history=[]
+ try{history=JSON.parse(localStorage.getItem(historyKey)||'[]')}catch{}
+ previous=new Set(Array.isArray(history)?history:[])
+ draw=catalog.map(()=>Math.random())
+ examples=new Set()
+ tagOrder=new Map()
+ for(const a of catalog)for(const tag of facts(a).gs||[])if(!tagOrder.has(tag))tagOrder.set(tag,Math.random())
+}
+function remember(ids){
+ const recent=[...new Set([...names(ids),...previous])].slice(0,80)
+ try{localStorage.setItem(historyKey,JSON.stringify(recent))}catch{}
+}
+function showExamples(){
+ examples.clear()
+ const requests=[]
+ for(const [name,,routes] of chosen()){
+  for(const [label,pool] of routes){
+   const ids=matches(pool)
+   if(ids.length)requests.push({name,label,ids,titles:[]})
+  }
+ }
+ const tags=[...new Set(available.filter(i=>fitsMood(catalog[i],mood)).flatMap(i=>facts(catalog[i]).gs||[]))]
+ .filter(tag=>!['Scripted','Animation',...mood].includes(tag))
+ .sort((a,b)=>tagOrder.get(a)-tagOrder.get(b))
+ for(const tag of tags){
+  const ids=available.filter(i=>fitsMood(catalog[i],mood)&&facts(catalog[i]).gs?.includes(tag))
+  if(ids.length>1)requests.push({label:tag,ids,titles:[]})
+  if(requests.filter(r=>!r.name).length===6)break
+ }
+ // Give small categories first choice, then fill out a second pass.
+ const bySize=requests.slice().sort((a,b)=>a.ids.length-b.ids.length)
+ const priority=i=>draw[i]-(previous.has(catalog[i].name)?2:0)-(state.votes[catalog[i].name]===-1?4:0)
+ for(let pass=0;pass<2;pass++)for(const r of bySize){
+  let best
+  for(const i of r.ids)if(!examples.has(i)&&(best===undefined||priority(i)>priority(best)))best=i
+  if(best!==undefined){examples.add(best);r.titles.push(catalog[best].name)}
+ }
+ let last
+ for(const {name,label,ids,titles} of requests){
+  if(name!==last&&(mood.length>1||!name)){
+   const h=document.createElement('div');h.className='group';h.textContent=name||'Explore more styles';box.append(h)
+  }
+  last=name
+  choice(label,titles.join(' · ')||ids.length+' matching titles',likes.includes(label),()=>{toggle(likes,label);answers=[]})
+ }
+ remember([...examples])
+}
 function start(){
+rotate()
 paths=makePaths();seasonalChoice=state.timingAnswered?state.seasonal:null;stage=0;subs=[...state.services];mood=[...(state.moods||[])];likes=[];pace=state.pace??null;discovery=state.discovery??null;answers=[];render();q.showModal();q.scrollTop=0
 }
 function choice(label,note,selected,action,id){
@@ -58,8 +110,9 @@ scores[i]=((facts(a).gs||[]).some(x=>likes.includes(x))?5:0)+(favored.includes(i
 for(let j=0;j<rounds;j++){
 const keys=season(new Date($('date').value+'T12:00:00'))
 const adjusted=i=>scores[i]+(seasonalChoice&&catalog[i].eps.some(ep=>matchForDate(catalog[i],ep[0],keys))?2:0)
-let ids=available.filter(i=>fitsMood(catalog[i],mood)&&!seen.has(i)&&!blocked.has(i)).sort((a,b)=>adjusted(b)-adjusted(a))
-if(ids.length===1&&wins.size)ids.unshift([...wins].pop())
+const variety=i=>adjusted(i)+draw[i]*3-(examples.has(i)?5:0)-(previous.has(catalog[i].name)?4:0)-(state.votes[catalog[i].name]===-1?20:0)
+let ids=available.filter(i=>fitsMood(catalog[i],mood)&&!seen.has(i)&&!blocked.has(i)).sort((a,b)=>variety(b)-variety(a))
+
 if(ids.length<2)break
 let pair=ids.slice(0,2)
 let focus=chosen().filter(b=>b[0]!=='Surprise me')
@@ -69,7 +122,10 @@ let first=ids.find(i=>priority[2].some(r=>r[1].includes(i)))??ids[0]
 let second=ids.find(i=>i!==first&&alternate[2].some(r=>r[1].includes(i)))??ids.find(i=>i!==first)
 pair=[first,second]
 }
-if(j===stage-6)return pair
+if(j===stage-6){
+ remember([...seen,...pair,...examples])
+ return pair
+}
 let answer=answers[j]
 if(answer==null)break
 pair.forEach(i=>seen.add(i))
@@ -80,6 +136,7 @@ for(let other of available)if(!seen.has(other)&&Array.from(catalog[i].tags||'').
 }
 }
 let sorted=available.slice().sort((a,b)=>scores[b]-scores[a])
+remember([...seen,...examples])
 picks=names(sorted.filter(i=>rounds?wins.has(i):favored.includes(i)).slice(0,rounds?rounds*2:3))
 order=Object.fromEntries(sorted.map((i,n)=>[catalog[i].name,blocked.has(i)?100+n/1000:wins.has(i)?-10+n/100:20-scores[i]+n/1000]))
 return []
@@ -116,14 +173,7 @@ else{mood=mood.filter(x=>x!=='Surprise me');toggle(mood,name)}
 next.disabled=!mood.length
 }else if(stage===2){
 ask(mood.length>1?'What sounds good in each genre?':chosen()[0][1],'Select any favorites. I’ll still include the other genres you picked.')
-for(const [name,,routes] of chosen()){
-if(mood.length>1){let h=document.createElement('div');h.className='group';h.textContent=name;box.append(h)}
-for(const [label,ids] of routes)if(matches(ids).length)choice(label,names(matches(ids)).slice(0,2).join(' · '),likes.includes(label),()=>{toggle(likes,label);answers=[]})
-}
-for(const tag of [...new Set(available.filter(i=>fitsMood(catalog[i],mood)).flatMap(i=>facts(catalog[i]).gs||[]))].filter(x=>!['Scripted','Animation'].includes(x)).slice(0,6)){
- const ids=available.filter(i=>facts(catalog[i]).gs?.includes(tag)&&fitsMood(catalog[i],mood))
- if(ids.length>1)choice(tag,'More like '+catalog[ids[0]].name,likes.includes(tag),()=>{toggle(likes,tag);answers=[]})
-}
+showExamples()
 if(!likes.length)next.textContent='Keep my mix →'
 }else if(stage===3){
 ask('How much time do you have?','Choose a format to prioritize. Episode lengths are estimates.')
