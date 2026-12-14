@@ -1,0 +1,33 @@
+name: Publish WatchCue
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Assemble static site
+        run: |
+          mkdir public
+          cp index.html *.css *.js *.png *.webmanifest chart.json airdates.json public/
+          unzip -qo episodes.zip -d public
+          for archive in posters-*.zip; do unzip -qo "$archive" -d public; done
+          test "$(find public/art -name '*.webp' | wc -l)" -ge 2667
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
+        id: deployment
